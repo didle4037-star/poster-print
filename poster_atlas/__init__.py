@@ -1,5 +1,5 @@
 bl_info = {
-    'name': 'Print & Pin · Poster Print', 'author': 'G_ni', 'version': (1, 81, 0),
+    'name': 'Print & Pin · Poster Print', 'author': 'G_ni', 'version': (1, 90, 0),
     'blender': (5, 2, 0), 'location': '3D View > Sidebar > Poster Print',
     'description': 'Print & Pin, part 1: cut image sheets, age the paper, frame photos and print them as poster textures with exact UVs.',
     'category': 'Object',
@@ -699,12 +699,29 @@ def remove_earlier_cuts(s,sheet,keep_folder):
         if not os.path.basename(d).startswith('Cut_') or os.path.normcase(d)==os.path.normcase(keep_folder):continue
         if d not in src:
             try:
-                with open(os.path.join(d,'cut_regions.json'),encoding='utf-8') as fh:src[d]=os.path.normcase(os.path.abspath(json.load(fh).get('source','')))
+                with open(record_path(d,CUT_NAME,CUT_OLD),encoding='utf-8') as fh:src[d]=os.path.normcase(os.path.abspath(json.load(fh).get('source','')))
             except (OSError,ValueError):src[d]=None
         if src[d]==want:rows.append(k)
     for k in reversed(rows):s.files.remove(k)
     if rows:s.active=max(0,min(s.active,len(s.files)-1))
     return len(rows)
+
+
+# The batch record and the cut record sit next to the textures, often inside an Unreal project's Content folder.
+# Unreal offers to import any new .json there as a Data Table, so they are written with an extension it ignores.
+# Records written earlier as .json are still read (the newer file wins when both are there).
+INFO_NAME='poster_info.ppinfo';INFO_OLD='poster_info.json'
+CUT_NAME='cut_regions.ppinfo';CUT_OLD='cut_regions.json'
+
+
+def record_path(path,new=INFO_NAME,old=INFO_OLD):
+    """The record to read for this folder (or for a record path stored earlier, .json or .ppinfo)."""
+    if not path:return path
+    folder=path if os.path.isdir(path) else os.path.dirname(path)
+    for n in (new,old):
+        q=os.path.join(folder,n)
+        if os.path.isfile(q):return q
+    return os.path.join(folder,new)
 
 
 def export_cuts(path,rects,parent,source_name=None,key_green=False,shadows=False):
@@ -726,7 +743,7 @@ def export_cuts(path,rects,parent,source_name=None,key_green=False,shadows=False
                 spill=(~m)&(g>cap);piece[spill,1]=cap[spill]
             im=save_atlas(out,piece,False)
             bpy.data.images.remove(im);paths.append(out)
-        with open(os.path.join(folder,'cut_regions.json'),'w',encoding='utf-8') as f:
+        with open(os.path.join(folder,CUT_NAME),'w',encoding='utf-8') as f:
             json.dump({'source':path,'original_size':[w,h],'coordinate_origin':'bottom_left','rectangles':rects,'files':[os.path.basename(p) for p in paths]},f,ensure_ascii=False,indent=2)
         return paths,folder
     except Exception:
@@ -1052,7 +1069,7 @@ class PA_OT_cut(bpy.types.Operator):
             cap_=(cur.get('caption',''),cur.get('cap_font','INK'),cur.get('cap_ink','BLACK')) if caption is KEEP else caption   # (text, font, ink)
             layers=[l for l in fx_layers(f) if l['id'] not in ('PHOTO','POLAROID')]
             if look_ or frame_ or fin is not None:
-                card=self.physical_sizes[i] if i<len(self.physical_sizes) and self.physical_sizes[i] else None
+                card=self.card_mm(i)
                 short=min(card) if card else None
                 if margins is not KEEP and margins is not None and short:m=[max(0.,v)/short for v in margins];custom=True
                 elif fmt is KEEP and cur.get('frame_custom') and cur.get('frame_m'):m=list(cur['frame_m']);custom=True
@@ -1185,9 +1202,18 @@ class PA_OT_cut(bpy.types.Operator):
         except ReferenceError:pass
         self.session_strips=[]
 
+    def card_mm(self,i):
+        """Card size of image i in mm: its set size, or (never sized by a preset yet) what its box measures on the sheet."""
+        ph=self.physical_sizes[i] if i<len(self.physical_sizes) else None
+        if ph:return list(ph)
+        if not 0<=i<len(self.rects):return None
+        a,b,c,d=self.rects[i];den=layout_density(self.settings);turns=getattr(self,'layout_rotations',None) or []
+        w_,h_=(c-a)/den,(d-b)/den
+        return [h_,w_] if i<len(turns) and turns[i]%2 else [w_,h_]
+
     def photo_border_mm(self,i):
         """Current border of image i in mm (side, top, bottom), from its card size."""
-        ph=self.photo_get(i) or {};card=self.physical_sizes[i] if i<len(self.physical_sizes) and self.physical_sizes[i] else None
+        ph=self.photo_get(i) or {};card=self.card_mm(i)
         m=ph.get('frame_m') or (PHOTO_FORMATS[ph['photo_fmt']][2] and [v/min(PHOTO_FORMATS[ph['photo_fmt']][:2]) for v in PHOTO_FORMATS[ph['photo_fmt']][2]] if ph.get('photo_fmt') in PHOTO_FORMATS else [.045,.045,.045])
         return [v*min(card) for v in m] if card else [4.,4.,4.]
 
@@ -1498,7 +1524,7 @@ class PA_OT_cut(bpy.types.Operator):
         self.bar_labels=[];self.preset_buttons=[];names=list(POSTER_FORMATS);self.random_size_button=Z;self.copy_size_button=Z
         self.photo_fmt_buttons=[];self.photo_border_buttons=[];self.photo_look_buttons=[];self.strip_buttons=[];self.photo_finish_buttons=[];self.caption_buttons=[];self.paper_finish_buttons=[]
         self.res_buttons=[];self.bg_buttons=[];self.group_buttons=[];self.mode_buttons=[];self.move_buttons=[];self.layout_rotate_buttons=[];self.text_buttons=[];self.tab_buttons=[]
-        self.custom_size_button=self.gap_button=self.crop_apply_button=self.optimize_button=self.pack_button=Z
+        self.custom_size_button=self.gap_button=self.surface_button=self.crop_apply_button=self.optimize_button=self.pack_button=Z
         def grid(items,cols):
             out=[];c=(bwid-(cols-1)*G)/cols
             for k in range(0,len(items),cols):
@@ -1512,6 +1538,7 @@ class PA_OT_cut(bpy.types.Operator):
                 r=lrow()
                 self.bg_buttons=[((bx+j*(c+G),r,bx+j*(c+G)+c,r+H),k_) for j,k_ in enumerate(('WHITE','BLACK','TRANSPARENT'))]
                 r=lrow();self.gap_button=(bx,r,xr,r+H)   # gap between images on the sheet
+                r=lrow();self.surface_button=(bx,r,xr,r+H)   # roughness / metallic of the batch's paper (and, in its fine settings, of the ink)
             ytop-=5*f
             r=lrow();half=(bwid-G)/2   # Paper (posters, notes) / Picture (photo prints, instant films)
             self.tab_buttons=[((bx,r,bx+half,r+H),'PAPER'),((bx+half+G,r,xr,r+H),'PICTURE')]
@@ -3039,7 +3066,7 @@ class PA_OT_cut(bpy.types.Operator):
         self.area.tag_redraw()
 
     def layout_hit(self,x,y):
-        rs=[getattr(self,'pack_button',(0,0,0,0)),self.crop_apply_button,self.custom_size_button,self.gap_button,getattr(self,'random_size_button',(0,0,0,0)),getattr(self,'copy_size_button',(0,0,0,0)),getattr(self,'optimize_button',(0,0,0,0)),
+        rs=[getattr(self,'pack_button',(0,0,0,0)),self.crop_apply_button,self.custom_size_button,self.gap_button,getattr(self,'surface_button',(0,0,0,0)),getattr(self,'random_size_button',(0,0,0,0)),getattr(self,'copy_size_button',(0,0,0,0)),getattr(self,'optimize_button',(0,0,0,0)),
             getattr(self,'apply_button',(0,0,0,0)),getattr(self,'cancel_button',(0,0,0,0)),getattr(self,'batch_name_button',(0,0,0,0))]
         rs+=[b[0] for b in self.mode_buttons]+[b[0] for b in getattr(self,'res_buttons',[])]+[b[0] for b in self.layout_rotate_buttons]
         rs+=[b[0] for b in self.move_buttons]+[b[0] for b in self.preset_buttons]+[b[0] for b in getattr(self,'bg_buttons',[])]
@@ -3394,6 +3421,7 @@ class PA_OT_cut(bpy.types.Operator):
                 B.append((bounds,'Off' if k_=='OFF' else dict(POL_STYLE_NAMES)[k_].replace(' 70s','').replace(' Film','').replace(' Sun',''),dict(style='radio',on=lk_==k_)))
             B.append((self.custom_size_button,'%g × %g mm'%(st.custom_width,st.custom_height),dict(style='text')))
             B.append((self.gap_button,'Spacing  %d px'%st.layout_gap,dict(style='text')))
+            if getattr(self,'surface_button',(-99,))[0]>-99:B.append((self.surface_button,('Paper  Rough %.2f · Metal %.2f  + Ink' if st.ink_finish else 'Paper  Rough %.2f · Metal %.2f')%(st.paper_rough,st.paper_metal),dict(style='text')))
             if getattr(self,'random_size_button',(-99,))[0]>-99:B.append((self.random_size_button,('Random ±%d%%  ·  release'%st.random_size_pct) if getattr(self,'rand_drag',None) else 'Random Size  →',dict(style='radio',on=bool(getattr(self,'rand_drag',None)))))
             if getattr(self,'copy_size_button',(-99,))[0]>-99:B.append((self.copy_size_button,'Copy Size  #%d'%(self.selected+1) if self.rects else 'Copy Size',dict(dim=len(getattr(self,'selection',()))<2)))
             for bounds,mode,text in self.mode_buttons:B.append((bounds,text,dict(style='radio',on=st.edit_mode==mode)))
@@ -4033,7 +4061,7 @@ class PA_OT_cut(bpy.types.Operator):
                     self.rand_drag={'x0':x,'f':max(1.,min(1.5,bpy.context.preferences.system.ui_scale))}
                     self.report({'INFO'},_T('Random Size · drag right to raise ±%, release to apply · Esc cancels'))
                     self.area.tag_redraw();return {'RUNNING_MODAL'}
-                for bounds,kind in ((self.custom_size_button,'SIZE'),(self.gap_button,'GAP')):
+                for bounds,kind in ((self.custom_size_button,'SIZE'),(self.gap_button,'GAP'),(getattr(self,'surface_button',(-99,-99,-99,-99)),'SURFACE')):
                     if inside(bounds):
                         bpy.ops.poster_atlas.layout_options('INVOKE_DEFAULT',kind=kind)
                         return {'RUNNING_MODAL'}
@@ -4490,39 +4518,199 @@ def atlas_add_normal(mat,nim):
     nt.links.new(t.outputs['Color'],nm_.inputs['Color']);nt.links.new(nm_.outputs['Normal'],bs.inputs['Normal'])
 
 
-def finish_canvas(records,res,paper_rough=.85):
-    """Roughness (R) and metallic (G) per poster: printed photos get their surface (the picture and its white border
-    can differ, like a real instant photo), everything else stays paper. None when the atlas has no pictures."""
+# Alpha of the ARM map says who decides a pixel's roughness / metallic, so the material can show the batch values live:
+# SURF_OWN = the image's own surface (photo card, Paper tab Surface): the baked G / B are used as they are.
+# SURF_PAPER .. 1 = plain paper .. ink: the 'Paper …' and 'Ink …' Value nodes of the material decide (0.5 paper, 1.0 ink).
+SURF_OWN=.25;SURF_PAPER=.5
+SURF_NODES=(('PP Paper Roughness','Paper Roughness'),('PP Paper Metallic','Paper Metallic'),('PP Ink Roughness','Ink Roughness'),('PP Ink Metallic','Ink Metallic'))
+
+
+def finish_canvas(records,res,paper_rough=.85,paper_metal=0.,ink=None,color=None,pre=None):
+    """The atlas's ARM map, always made: R = ambient occlusion (1), G = roughness, B = metallic. Printed photos get
+    their surface (the picture and its white border can differ, like a real instant photo), everything else is paper.
+    paper_rough / paper_metal: the batch's plain paper. ink = (roughness, metallic, level): the dark, inked parts of
+    every paper (not of photo cards) get a surface of their own. They are found in `pre` (res x res x 2: brightness and
+    alpha of the pictures as read, before any recolouring), or in `color`, the atlas's base colour canvas, without it.
+    Returns (canvas, True when the map has something glossy enough for the clear laminate)."""
     jobs=[(r['pixel_rect'],fx_clean(r['effects']),int(r.get('packing_rotation') or 0)//90%4) for r in records if r.get('effects')]
     jobs=[(rc,f,t) for rc,f,t in jobs if f.get('p_rough') is not None or f.get('s_rough') is not None]
-    if not jobs:return None
-    can=np.empty((res,res,4),np.float32);can[:]=(paper_rough,0.,0.,1.)
+    can=np.empty((res,res,4),np.float32);can[:]=(1.,paper_rough,paper_metal,SURF_PAPER)   # alpha: see SURF_* (who owns the pixel)
     for (x,y,rw,rh),f,t in jobs:
         if f.get('p_rough') is None:   # Paper tab Surface: one roughness over the whole sheet, never metal
-            can[y:y+rh,x:x+rw,0]=float(f['s_rough']);can[y:y+rh,x:x+rw,1]=0.;continue
+            can[y:y+rh,x:x+rw,1]=float(f['s_rough']);can[y:y+rh,x:x+rw,2]=0.;can[y:y+rh,x:x+rw,3]=SURF_OWN;continue
         pr,fr,pm=float(f['p_rough']),float(f.get('f_rough') or f['p_rough']),float(f.get('p_metal') or 0.)
-        can[y:y+rh,x:x+rw,0]=pr;can[y:y+rh,x:x+rw,1]=pm
+        can[y:y+rh,x:x+rw,1]=pr;can[y:y+rh,x:x+rw,2]=pm;can[y:y+rh,x:x+rw,3]=SURF_OWN
         if f.get('frame'):   # same border sizes as polaroid_card (on the upright card, then turned like the picture)
             uw,uh=(rh,rw) if t%2 else (rw,rh)
             S=min(uw,uh);m=f.get('frame_m') or (.051,.074,.244)
             side=max(1,round(m[0]*S));top=max(1,round(m[1]*S));bottom=int(max(1,min(round(m[2]*S),uh-top-.4*uh)))
             blk=np.empty((uh,uw,2),np.float32);blk[:,:,0]=fr;blk[:,:,1]=0.
             blk[bottom:uh-top,side:uw-side,0]=pr;blk[bottom:uh-top,side:uw-side,1]=pm
-            can[y:y+rh,x:x+rw,:2]=np.rot90(blk,t,axes=(0,1))
-    return can
+            can[y:y+rh,x:x+rw,1:3]=np.rot90(blk,t,axes=(0,1))
+    if ink is not None and color is not None and color.shape[:2]==can.shape[:2]:
+        ir,im_,level=float(ink[0]),float(ink[1]),float(ink[2]);soft=.08
+        for r in records:
+            if r.get('effects') and fx_clean(r['effects']).get('p_rough') is not None:continue   # a photo's shadows are not ink
+            x,y,rw,rh=r['pixel_rect'];px=color[y:y+rh,x:x+rw]
+            if pre is not None:   # the picture as it was read: before Ink Color / Paper Color / paper styles, with its own transparency
+                lum=pre[y:y+rh,x:x+rw,0];own=pre[y:y+rh,x:x+rw,1]
+            else:lum=px[:,:,0]*.2126+px[:,:,1]*.7152+px[:,:,2]*.0722;own=1.
+            m=np.clip((level+soft-lum)/(2*soft),0.,1.)*px[:,:,3]*own*own   # 1 on ink, 0 on paper, a soft edge between; nothing where nothing is printed
+            can[y:y+rh,x:x+rw,1]+=(ir-can[y:y+rh,x:x+rw,1])*m
+            can[y:y+rh,x:x+rw,2]+=(im_-can[y:y+rh,x:x+rw,2])*m
+            a_=can[y:y+rh,x:x+rw,3];can[y:y+rh,x:x+rw,3]=np.where(a_>=SURF_PAPER-.01,SURF_PAPER+(1-SURF_PAPER)*m,a_)   # how much ink, for the live values in Shading
+    # the clear laminate is driven by roughness: it is worth linking as soon as anything in the map is glossy enough for it
+    return can,bool(jobs) or float(can[:,:,1].min())<.35
 
 
-def atlas_add_finish(mat,rim):
-    """Roughness / metallic map for printed photos (R = roughness, G = metallic)."""
+def finish_channels(mat):
+    """(roughness output, metallic output) of the material's 'Photo Finish' Separate Color, or (None, None).
+    Posters built since 1.85 carry an ARM map (G roughness, B metallic); older ones a _RM map (R roughness, G metallic)."""
+    nt=mat.node_tree;lr,lm=nt.nodes.get('PP Surface Roughness'),nt.nodes.get('PP Surface Metallic')
+    if lr is not None and lm is not None:return lr.outputs[0],lm.outputs[0]   # 1.87: baked map mixed with the live Value nodes
+    sp=next((n for n in nt.nodes if n.type=='SEPARATE_COLOR' and n.label=='Photo Finish'),None)
+    if sp is None:return None,None
+    src=sp.inputs['Color'].links[0].from_node if sp.inputs['Color'].is_linked else None
+    im=getattr(src,'image',None)
+    name=os.path.splitext(os.path.basename(im.filepath or im.name))[0] if im else ''
+    old=name.endswith('_RM') or (im is not None and im.name.split(' · ')[0].split('.')[0].endswith('_RM'))
+    return (sp.outputs['Red'],sp.outputs['Green']) if old else (sp.outputs['Green'],sp.outputs['Blue'])
+
+
+def atlas_add_finish(mat,rim,coat=True,surface=None):
+    """ARM map of the atlas (R = ambient occlusion, G = roughness, B = metallic). coat: something in the map is glossy
+    enough for the clear laminate. surface = (paper roughness, paper metallic, ink roughness, ink metallic): the batch
+    values also become Value nodes in the material, so they show in Shading and change the look at once; the map's
+    alpha says where they apply (SURF_*). surface_bake() writes them back into the map for Unreal."""
     nt=mat.node_tree;bs=nt.nodes.get('Principled BSDF');uv=next((n for n in nt.nodes if n.type=='UVMAP'),None)
     t=nt.nodes.new('ShaderNodeTexImage');t.image=rim;t.interpolation='Closest';t.extension='EXTEND';t.label='Photo Finish';t.location=(-300,-480)
     sp=nt.nodes.new('ShaderNodeSeparateColor');sp.label='Photo Finish';sp.location=(-20,-480)
     if uv:nt.links.new(uv.outputs['UV'],t.inputs['Vector'])
     nt.links.new(t.outputs['Color'],sp.inputs['Color'])
+    if surface is not None:
+        rim.alpha_mode='CHANNEL_PACKED'   # alpha is data here: the colour channels must not be multiplied by it
+        def math(op,x,y,v,clamp=False):
+            n=nt.nodes.new('ShaderNodeMath');n.operation=op;n.use_clamp=clamp;n.location=(x,y);n.hide=True;n.inputs[1].default_value=v;return n
+        def mix(name,x,y):
+            n=nt.nodes.new('ShaderNodeMix');n.data_type='FLOAT';n.name=name;n.location=(x,y);n.hide=True;return n
+        fr=nt.nodes.new('NodeFrame');fr.name='PP Surface';fr.label=_T('Surface (Roughness · Metallic)');fr.use_custom_color=True;fr.color=(.16,.28,.2)
+        vals=[]
+        for k,(name,label) in enumerate(SURF_NODES):
+            v=nt.nodes.new('ShaderNodeValue');v.name=name;v.label=_T(label);v.location=(-300,-760-k*90);v.outputs[0].default_value=float(surface[k]);v.parent=fr;vals.append(v)
+        ink=math('SUBTRACT',-20,-700,SURF_PAPER);amt=math('MULTIPLY',140,-700,1/(1-SURF_PAPER),True);amt.label='Ink Amount'
+        own=math('GREATER_THAN',140,-640,(SURF_OWN+SURF_PAPER)*.5);own.label='Batch Surface'
+        nt.links.new(t.outputs['Alpha'],ink.inputs[0]);nt.links.new(ink.outputs[0],amt.inputs[0]);nt.links.new(t.outputs['Alpha'],own.inputs[0])
+        for name,(pv,iv),baked,y in (('Roughness',(vals[0],vals[2]),sp.outputs['Green'],-800),('Metallic',(vals[1],vals[3]),sp.outputs['Blue'],-940)):
+            live=mix('PP Live '+name,140,y);out=mix('PP Surface '+name,320,y);out.label='Surface '+name
+            nt.links.new(amt.outputs[0],live.inputs[0]);nt.links.new(pv.outputs[0],live.inputs[2]);nt.links.new(iv.outputs[0],live.inputs[3])
+            nt.links.new(own.outputs[0],out.inputs[0]);nt.links.new(baked,out.inputs[2]);nt.links.new(live.outputs[0],out.inputs[3])
+        rim['pp_surface']=mat['pp_surface']=[float(v) for v in surface[:4]]   # what the map holds: surface_pending() compares the nodes with it
     paper=next((n for n in nt.nodes if n.type=='GROUP' and n.label in PAPER_NODE_LABELS),None)
-    nt.links.new(sp.outputs['Red'],paper.inputs['Roughness'] if paper else bs.inputs['Roughness'])   # with paper crumple, roughness goes through it
-    nt.links.new(sp.outputs['Green'],bs.inputs['Metallic'])
-    add_photo_coat(mat)
+    rough,metal=finish_channels(mat)
+    nt.links.new(rough,paper.inputs['Roughness'] if paper else bs.inputs['Roughness'])   # with paper crumple, roughness goes through it
+    nt.links.new(metal,bs.inputs['Metallic'])
+    if coat:add_photo_coat(mat)
+
+
+def surface_values(mat):
+    """The four live values of a poster material (paper roughness, paper metallic, ink roughness, ink metallic), or None."""
+    nt=mat.node_tree if mat is not None else None
+    if nt is None:return None
+    ns=[nt.nodes.get(name) for name,_ in SURF_NODES]
+    if any(n is None or n.type!='VALUE' for n in ns):return None
+    return [max(0.,min(1.,float(n.outputs[0].default_value))) for n in ns]
+
+
+def surface_image(mat):
+    t=next((n for n in mat.node_tree.nodes if n.type=='TEX_IMAGE' and n.label=='Photo Finish' and n.image is not None),None) if mat is not None and mat.node_tree else None
+    return t.image if t else None
+
+
+def poster_material_own(mat):
+    """True for the material Poster Print made for its atlas: named after it, or Blender's '.001' of that name when
+    something else already holds the name. Copies made by hand (also tagged, a copy keeps the tag) are not."""
+    stem=mat.get('poster_print') if mat is not None and mat.library is None else None
+    if not isinstance(stem,str) or not stem:return False
+    own=poster_material_name(stem)
+    if mat.name==own:return True
+    holder=bpy.data.materials.get(own)
+    return bool(re.fullmatch(re.escape(own)+r'\.\d{3,}',mat.name)) and holder is not None and holder.get('poster_print')!=stem
+
+
+def surface_owner(im):
+    """The one material that may write its values into this ARM map: the atlas's own (else the first that uses it)."""
+    ms=sorted((m_ for m_ in bpy.data.materials if m_.library is None and m_.node_tree and surface_values(m_) is not None and surface_image(m_)==im),key=lambda m_:(not poster_material_own(m_),m_.name))
+    return ms[0] if ms else None
+
+
+def surface_shared(mat):
+    """True for a hand-made copy whose values differ from the map it shares with the atlas's own material (they cannot both be written)."""
+    v=surface_values(mat);im=surface_image(mat) if v is not None else None
+    if im is None or surface_owner(im)==mat:return False
+    b=im.get('pp_surface') or mat.get('pp_surface')
+    return b is None or len(b)!=4 or any(abs(float(x)-y)>5e-4 for x,y in zip(b,v))
+
+
+def surface_pending(mat,check_file=False):
+    """True when the Value nodes were changed in Shading and the ARM map (what Unreal gets) does not hold them yet.
+    What the map holds is noted on the image (materials sharing one map then all see it change). check_file: also
+    ask the batch's poster_info.json, which still tells the truth after an undo or a file closed without saving."""
+    v=surface_values(mat)
+    if v is None:return False
+    im=surface_image(mat);b=(im.get('pp_surface') if im is not None else None) or mat.get('pp_surface')
+    if im is not None and surface_owner(im)!=mat:return False   # a copy sharing the map: only the atlas's own material is written
+    if b is None or len(b)!=4 or any(abs(float(x)-y)>5e-4 for x,y in zip(b,v)):return True
+    if check_file and im is not None and im.filepath:
+        try:
+            with open(record_path(os.path.dirname(bpy.path.abspath(im.filepath))),encoding='utf-8') as f:sf=json.load(f).get('surface')
+            if isinstance(sf,dict):
+                sheet=(sf.get('sheets') or {}).get(os.path.splitext(os.path.basename(im.filepath))[0])   # several sheets, one record: each has its own line once written
+                held=[float(x) for x in sheet[:4]] if sheet else [float(sf.get('paper_rough',.85)),float(sf.get('paper_metal',0.))]+([float(x) for x in sf['ink'][:2]] if sf.get('ink') else [])
+                return any(abs(x-y)>1e-3 for x,y in zip(held,v))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+    return False
+
+
+def surface_materials():
+    return [m for m in bpy.data.materials if m.library is None and m.users and surface_values(m) is not None]
+
+
+def surface_bake(mat,check_file=False):
+    """Write the material's live values into its ARM map (roughness and metallic of the plain paper / ink pixels; the
+    images' own surfaces stay). The file is saved in place, so Unreal picks it up. Returns True when something was written."""
+    v=surface_values(mat)
+    if v is None or not surface_pending(mat,check_file):return False
+    changed=surface_pending(mat)   # False: only the batch's record disagreed (undo, file closed without saving)
+    im=surface_image(mat)
+    if im is None:return False
+    w,h=im.size
+    if not w or not h:raise ValueError('The surface texture of %s cannot be read.'%mat.name)
+    px=np.empty(w*h*4,np.float32);im.pixels.foreach_get(px);px=px.reshape(-1,4)
+    a=px[:,3];m=np.clip((a-SURF_PAPER)/(1-SURF_PAPER),0.,1.);sel=a>(SURF_OWN+SURF_PAPER)*.5
+    px[sel,1]=(v[0]+(v[2]-v[0])*m)[sel];px[sel,2]=(v[1]+(v[3]-v[1])*m)[sel]
+    im.pixels.foreach_set(px.ravel());packed=im.packed_file is not None
+    path=bpy.path.abspath(im.filepath) if im.filepath else ''
+    if path and os.path.isdir(os.path.dirname(path)):
+        im.file_format='PNG';im.save()
+        if packed:   # pack() alone keeps the bytes it already had: drop them, then pack what was just saved
+            im.unpack(method='REMOVE');im.pack()
+    elif packed:im.pack()
+    im.update();im['pp_surface']=mat['pp_surface']=[float(x) for x in v]
+    if path:   # the batch's record follows, so a later Re-edit starts from these values
+        mf=record_path(os.path.dirname(path))
+        try:
+            with open(mf,encoding='utf-8') as f:info=json.load(f)
+            mf=os.path.join(os.path.dirname(path),INFO_NAME)   # written back as .ppinfo (an older .json stays as it was)
+            sf=info.get('surface') if isinstance(info.get('surface'),dict) else {}
+            sheets=sf.get('sheets') if isinstance(sf.get('sheets'),dict) else {}
+            if changed or not sheets:
+                sf['paper_rough'],sf['paper_metal']=round(v[0],4),round(v[1],4)
+                if sf.get('ink'):sf['ink']=[round(v[2],4),round(v[3],4)]+list(sf['ink'][2:3])
+            sheets[os.path.splitext(os.path.basename(path))[0]]=[round(x,4) for x in v];sf['sheets']=sheets
+            info['surface']=sf
+            with open(mf,'w',encoding='utf-8') as f:json.dump(info,f,ensure_ascii=False,indent=2)
+        except (OSError,ValueError,TypeError,AttributeError):pass
+    return True
 
 
 def add_photo_coat(mat):
@@ -4530,24 +4718,29 @@ def add_photo_coat(mat):
     the picture area of a glossy print catches light. Driven by the Photo Finish roughness (glossy ~0.18 -> strong
     coat, luster 0.35 and paper 0.85 -> none). Safe to call again."""
     nt=mat.node_tree;bs=nt.nodes.get('Principled BSDF')
-    sp=next((n for n in nt.nodes if n.type=='SEPARATE_COLOR' and n.label=='Photo Finish'),None)
-    if bs is None or sp is None or 'Coat Weight' not in bs.inputs:return
+    rough,_metal=finish_channels(mat)
+    if bs is None or rough is None or 'Coat Weight' not in bs.inputs:return
     mr=next((n for n in nt.nodes if n.label=='Photo Coat'),None)
     if mr is None:
         mr=nt.nodes.new('ShaderNodeMapRange');mr.label='Photo Coat';mr.location=(200,-640);mr.clamp=True
     mr.inputs['From Min'].default_value=.35;mr.inputs['From Max'].default_value=.12
     mr.inputs['To Min'].default_value=0.;mr.inputs['To Max'].default_value=.7
-    nt.links.new(sp.outputs['Red'],mr.inputs['Value']);nt.links.new(mr.outputs['Result'],bs.inputs['Coat Weight'])
+    nt.links.new(rough,mr.inputs['Value']);nt.links.new(mr.outputs['Result'],bs.inputs['Coat Weight'])
     bs.inputs['Coat Roughness'].default_value=.04;bs.inputs['Coat IOR'].default_value=1.5
 
 
 def finish_roughness_socket(mat):
-    sp=next((n for n in mat.node_tree.nodes if n.type=='SEPARATE_COLOR' and n.label=='Photo Finish'),None)
-    return sp.outputs['Red'] if sp else None
+    return finish_channels(mat)[0]
+
+
+def poster_material_name(stem):
+    """'T_Batch01_A01' -> 'MI_Batch01_A01': the Blender material carries the name of the Unreal material instance."""
+    return 'MI_'+(stem[2:] if stem.startswith('T_') else stem)
 
 
 def atlas_material(im):
-    mat=bpy.data.materials.new('Poster Material · '+im.name)
+    mat=bpy.data.materials.new(poster_material_name(im.name))
+    mat['poster_print']=im.name   # the name alone no longer says it (it reads like the Unreal instance): tools look for this
     mat.use_nodes=True
     nt=mat.node_tree
     bs=nt.nodes.get('Principled BSDF');bs.label='Paper Surface'
@@ -6355,6 +6548,126 @@ def build_destination(context,exclude=None):
     return None
 
 
+def reedit_target(previous):
+    """(folder, file name of the batch, its texture files) of a batch that is being re-edited.
+    A re-edit overwrites the batch in place: same folder, same texture names, same material names, so whatever
+    already uses them (Unreal assets and Material Instances made from the folder) just gets the new picture."""
+    try:
+        mf=record_path(bpy.path.abspath(previous.get('poster_manifest') or ''))
+        if not mf or not os.path.isfile(mf):return None,None,[]
+        with open(mf,encoding='utf-8') as f:atl=sorted({r.get('atlas') for r in json.load(f).get('posters',[]) if r.get('atlas')})
+    except (OSError,ValueError,AttributeError):return None,None,[]
+    m=re.match(r'T_(.+)_A\d+\.png$',atl[0]) if atl else None
+    return os.path.dirname(mf),(m.group(1) if m else None),atl
+
+
+def reedit_backup_dir(folder):
+    """Where the files of a batch are copied to before a re-edit overwrites them: one generation, outside the
+    texture folder and outside a game project's Content folder (the engine would import the copies)."""
+    base=os.path.dirname(bpy.data.filepath) if bpy.data.filepath else ''
+    d=os.path.abspath(base) if base else ''
+    while d and os.path.dirname(d)!=d:   # the .blend sits inside an Unreal project's Content: use the project's Saved folder
+        if os.path.basename(d).lower()=='content' and any(n.lower().endswith('.uproject') for n in os.listdir(os.path.dirname(d))):
+            base=os.path.join(os.path.dirname(d),'Saved');break
+        d=os.path.dirname(d)
+    base=os.path.join(base,'_PosterPrint_backup') if base else os.path.join(tempfile.gettempdir(),'PosterPrint_backup')
+    return os.path.join(base,os.path.basename(os.path.normpath(folder))+'_'+hashlib.md5(os.path.normcase(os.path.abspath(folder)).encode('utf-8')).hexdigest()[:6])
+
+
+REEDIT_REV='revision.txt'   # in the backup folder: the batch revision its files belong to
+def _reedit_own(n):return n.lower().endswith(('.png','.json','.ppinfo'))
+def _reedit_writable(func,path,_exc):
+    import stat
+    os.chmod(path,stat.S_IWRITE);func(path)
+
+
+def _reedit_inside(im,folder):
+    try:return bool(im.filepath) and os.path.normcase(os.path.dirname(os.path.abspath(bpy.path.abspath(im.filepath,library=im.library))))==os.path.normcase(os.path.abspath(folder))
+    except ValueError:return False
+
+
+def reedit_backup(folder,revision):
+    """Copy the batch's own files (textures and poster_info.json) aside. Returns the backup folder."""
+    dst=reedit_backup_dir(folder)
+    if os.path.isdir(dst):
+        for im in bpy.data.images:   # an earlier '… · old' picture still in use (a poster pinned by hand) reads this copy: keep its pixels in the .blend
+            if im.library is None and im.users>0 and im.packed_file is None and _reedit_inside(im,dst):
+                try:im.pack()
+                except RuntimeError:pass
+        for im in bpy.data.images:   # packed pictures of an older revision must not follow the name into the next copy
+            if im.library is None and im.packed_file is not None and _reedit_inside(im,dst) and os.path.dirname(os.path.normcase(os.path.abspath(bpy.path.abspath(im.filepath))))==os.path.normcase(os.path.abspath(dst)):
+                im.filepath_raw=os.path.join(dst,'packed',os.path.basename(im.filepath))
+        shutil.rmtree(dst,onerror=_reedit_writable)
+    os.makedirs(dst)
+    for n in os.listdir(folder):
+        if _reedit_own(n) and os.path.isfile(os.path.join(folder,n)):shutil.copyfile(os.path.join(folder,n),os.path.join(dst,n))
+    with open(os.path.join(dst,REEDIT_REV),'w',encoding='utf-8') as f:f.write(str(int(revision)))
+    return dst
+
+
+def reedit_release(path,backup,undo):
+    """Free the image / material names of a texture file that is about to be overwritten (or removed), so the new
+    ones get the same names. The pre-edit datablocks are kept (posters pinned by hand) and now read the backup copy.
+    Only datablocks of this very file are touched: another batch that happens to use the same name keeps it."""
+    stem=os.path.splitext(os.path.basename(path))[0];old=os.path.join(backup,os.path.basename(path)) if backup else ''
+    target=os.path.normcase(os.path.abspath(path));mine=[]
+    for im in list(bpy.data.images):
+        if im.library is not None:continue
+        try:same=bool(im.filepath) and os.path.normcase(os.path.abspath(bpy.path.abspath(im.filepath)))==target
+        except ValueError:same=False
+        if not (same or (im.name==stem and im.users==0)):continue
+        undo.append((im,im.name,im.filepath if same else None));mine.append(im)
+        if same and old and os.path.isfile(old):im.filepath_raw=old   # same pixels, from the copy (packed ones keep their own)
+        if im.name==stem:im.name=stem+' · old'
+    # the batch's material: by its mark and its image (the name may be taken by something else, then it carries '.001'), or by the name used before 1.87
+    uses=lambda m_:bool(m_.node_tree) and any(n.type=='TEX_IMAGE' and n.image in mine for n in m_.node_tree.nodes)
+    # copies the owner made by hand keep their names, whatever they are called
+    for mat in [m_ for m_ in bpy.data.materials if m_.library is None and ' · old' not in m_.name and ((m_.get('poster_print')==stem and poster_material_own(m_)) or m_.name=='Poster Material · '+stem) and (uses(m_) or m_.users==0)]:
+        k=0;sfx=' · old'
+        while bpy.data.materials.get(mat.name+sfx) is not None or bpy.data.materials.get('Poster Material · '+stem+sfx) is not None:   # the old-style name counts too: both would be one instance in Unreal
+            k+=1;sfx=' · old.%03d'%k
+        undo.append((mat,mat.name,None));mat.name=mat.name+sfx
+
+
+def _reedit_manifest_rev(path):
+    try:
+        with open(path,encoding='utf-8') as f:return json.load(f).get('revision')
+    except (OSError,ValueError,AttributeError):return None
+
+
+@bpy.app.handlers.persistent
+def reedit_follow_undo(*_):
+    """Ctrl+Z / Ctrl+Shift+Z across a re-edit: the scene went back (or forward) one revision, so the batch's files
+    do too. The folder and the backup hold the two revisions; they are exchanged and the pictures reloaded."""
+    try:
+        for col in bpy.data.collections:
+            mf=col.get('poster_manifest');rev=col.get('poster_revision')
+            if not mf or rev is None or col.library is not None or col.users==0:continue   # (the build's emptied work collection has no users)
+            mf=record_path(bpy.path.abspath(mf));folder=os.path.dirname(mf);cur=_reedit_manifest_rev(mf)
+            if cur is None or int(cur)==int(rev):continue
+            bk=reedit_backup_dir(folder)
+            try:
+                with open(os.path.join(bk,REEDIT_REV),encoding='utf-8') as f:brev=int(f.read().strip())
+            except (OSError,ValueError):continue
+            if brev!=int(rev):continue
+            tmp=bk+'.swap'
+            if os.path.isdir(tmp):shutil.rmtree(tmp,onerror=_reedit_writable)
+            os.makedirs(tmp)
+            mine=[n for n in os.listdir(folder) if _reedit_own(n) and os.path.isfile(os.path.join(folder,n))]
+            for n in mine:shutil.move(os.path.join(folder,n),os.path.join(tmp,n))
+            for n in os.listdir(bk):
+                if n!=REEDIT_REV:shutil.move(os.path.join(bk,n),os.path.join(folder,n))
+            for n in mine:shutil.move(os.path.join(tmp,n),os.path.join(bk,n))
+            os.rmdir(tmp)
+            with open(os.path.join(bk,REEDIT_REV),'w',encoding='utf-8') as f:f.write(str(int(cur)))
+            for im in bpy.data.images:
+                if im.library is None and im.packed_file is None and (_reedit_inside(im,folder) or _reedit_inside(im,bk)):
+                    try:im.reload()
+                    except RuntimeError:pass
+    except Exception:
+        import traceback;traceback.print_exc()
+
+
 def build(context,s,layout_spec=None):
     previous=s.last_collection if s.update_previous else None
     if s.update_previous and previous is None:raise ValueError('There is no previous build batch to update.')
@@ -6389,11 +6702,20 @@ def build(context,s,layout_spec=None):
     if not s.output_dir.strip():raise ValueError('Please choose a folder to save textures.')
     parent=os.path.abspath(bpy.path.abspath(s.output_dir));os.makedirs(parent,exist_ok=True)
     token=uuid.uuid4().hex[:10];folder=os.path.join(parent,job);k_=2
-    while os.path.exists(folder):folder=os.path.join(parent,'%s_%d'%(job,k_));k_+=1   # a re-edit / same number again: Batch02_Wall_2
-    os.makedirs(folder)
+    over_folder,over_job,over_atlases=reedit_target(previous) if previous else (None,None,[])
+    file_job=job;backup=None;released=[];written=[]
+    swapped=False;revision=int(previous.get('poster_revision',0))+1 if previous else 1
+    if over_folder and os.path.isdir(over_folder):   # a re-edit overwrites its batch in place (the files from before go to a backup)
+        folder=over_folder;file_job=over_job or job
+        try:backup=reedit_backup(folder,revision-1)
+        except OSError as exc:raise ValueError('Could not set the batch files aside before the re-edit: %s'%exc)
+    else:
+        over_folder=None
+        while os.path.exists(folder):folder=os.path.join(parent,'%s_%d'%(job,k_));k_+=1   # same number again: Batch02_Wall_2
+        os.makedirs(folder)
     collection=None;images=[];materials=[];objects=[];baked={}
     if not layout_spec:effects=[]
-    manifest={'version':2,'resolution':int(s.resolution),'size_mode':'LINKED','reference_paper_mm':[210,297],'uv_origin':'bottom_left','pixel_origin':'bottom_left','poster_pivot':'top_center','posters':[]}
+    manifest={'version':2,'revision':revision,'surface':{'paper_rough':round(s.paper_rough,4),'paper_metal':round(s.paper_metal,4),'ink':[round(s.ink_rough,4),round(s.ink_metal,4),round(s.ink_level,4)] if s.ink_finish else None},'resolution':int(s.resolution),'size_mode':'LINKED','reference_paper_mm':[210,297],'uv_origin':'bottom_left','pixel_origin':'bottom_left','poster_pivot':'top_center','posters':[]}
     if layout_spec:
         manifest.update(size_mode='CANVAS',layout=layout_spec,pixels_per_mm=layout_density(s),background=s.background,job_name=s.job_name)
     try:
@@ -6407,13 +6729,18 @@ def build(context,s,layout_spec=None):
         old_manifest={}
         if previous and previous.get('poster_manifest'):
             try:
-                with open(bpy.path.abspath(previous['poster_manifest']),encoding='utf-8') as f:
+                with open(record_path(bpy.path.abspath(previous['poster_manifest'])),encoding='utf-8') as f:
                     old_manifest={r['id']:r for r in json.load(f).get('posters',[])}
             except (OSError,ValueError,KeyError):pass
         old_sources={}
+        try:moved_src=json.loads(previous.get('poster_source_moved','{}')) if previous else {}
+        except ValueError:moved_src={}
+        if not isinstance(moved_src,dict):moved_src={}
         for old in previous.all_objects if previous else []:
             oldrec=old_manifest.get(old.get('poster_id',''),{})
             key=old.get('poster_source_key',old.get('poster_source','')+'|'+str(oldrec.get('source_cell') or 0))
+            for a_,b_ in moved_src.items():   # originals found in a new folder at Re-edit: same posters, new path
+                if key.startswith(a_+'|'):key=b_+key[len(a_):];break
             old_sources[key]=old
         collection=bpy.data.collections.new(batch_label);context.scene.collection.children.link(collection)
         collection['poster_batch_id']=batch_id;collection['poster_job']=s.job_name;collection['poster_batch_no']=batch_no
@@ -6422,13 +6749,14 @@ def build(context,s,layout_spec=None):
         for batch in range(batches):
             bg=(1.,1.,1.,1.) if s.background=='WHITE' else (0.,0.,0.,1.) if s.background=='BLACK' else (0.,0.,0.,0.)
             canvas=np.empty((res,res,4),np.float32);canvas[:]=bg;records=[];ncanvas=None;fx_jobs=[]
+            icanvas=None   # brightness + alpha of the pictures as read (for the ink surface)
             sources=paths[batch*count:(batch+1)*count] if pack else [paths[batch]]
             sheet=read_pixels(sources[0]) if not pack else None
             limit=len(sources) if pack else (min(s.last_count,count) if batch==batches-1 and s.last_count else count)
             atlas_number=(int(previous.get('poster_atlas_start',1)) if previous else s.atlas_next)+batch
             if batch>=len(atlas_ids):atlas_ids.append(uuid.uuid4().hex)
             atlas_id=atlas_ids[batch]
-            atlas_name='T_%s_A%02d.png'%(job,atlas_number)
+            atlas_name='T_%s_A%02d.png'%(file_job,atlas_number)
             for i in range(limit):
                 col,row=i%cols,i//cols
                 path=sources[i] if pack else sources[0]
@@ -6452,6 +6780,11 @@ def build(context,s,layout_spec=None):
                     if rotations[i]%2:pw,ph=ph,pw
                     if physical[i] is not None:pw,ph=physical[i]
                     # Dragging preserves ratio; only integer pixel rounding differs.
+                    if s.ink_finish:   # where the ink is, seen before the background, Ink Color and Paper Color change the picture
+                        if icanvas is None:icanvas=np.zeros((res,res,2),np.float32);icanvas[:,:,0]=1.
+                        pre_=np.empty_like(data);pre_[:,:,:3]=(data[:,:,:3]@np.array([.2126,.7152,.0722],np.float32))[...,None];pre_[:,:,3]=data[:,:,3]
+                        pre_=resize(np.ascontiguousarray(np.rot90(pre_,rotations[i],axes=(0,1))),rw,rh)
+                        icanvas[y:y+rh,x:x+rw,0]=pre_[:,:,0];icanvas[y:y+rh,x:x+rw,1]=pre_[:,:,3]
                     if s.background!='TRANSPARENT':
                         data[:,:,:3]=data[:,:,:3]*data[:,:,3:4]+np.array(bg[:3],dtype=np.float32)*(1-data[:,:,3:4]);data[:,:,3]=1
                     data=np.ascontiguousarray(np.rot90(data,rotations[i],axes=(0,1)))
@@ -6474,7 +6807,7 @@ def build(context,s,layout_spec=None):
                 num=len(manifest['posters'])+len(records)+1
                 original,rotation=originals.get(path,(path,0))
                 name=os.path.splitext(os.path.basename(original))[0]+(' · %02d'%(i+1) if not pack else '')
-                records.append({'id':token+'_%05d'%num,'number':num,'name':name,'source':original,'rotation_degrees':rotation,'packing_rotation':rotations[i]*90 if layout_spec else 0,'source_cell':i+1 if not pack else None,'atlas':atlas_name,'width_mm':pw,'height_mm':ph,'pixel_rect':[x,y,rw,rh],'uv':[x/res,y/res,(x+rw)/res,(y+rh)/res],'effects':baked.get(path)})
+                records.append({'id':token+'_%05d'%num,'number':num,'name':name,'source':original,'source_bytes':os.path.getsize(original) if os.path.isfile(original) else None,'rotation_degrees':rotation,'packing_rotation':rotations[i]*90 if layout_spec else 0,'source_cell':i+1 if not pack else None,'atlas':atlas_name,'width_mm':pw,'height_mm':ph,'pixel_rect':[x,y,rw,rh],'uv':[x/res,y/res,(x+rw)/res,(y+rh)/res],'effects':baked.get(path)})
             if fx_jobs:   # Effects/paper crumple: compute several sheets concurrently (numpy only, so safe)
                 den_=layout_density(s);fres=fx_resources(s)
                 pinfs=[paper_info(s,j[5].get('paper'),full=True) if j[5] else None for j in fx_jobs]   # Texture reads happen on the main thread
@@ -6513,16 +6846,23 @@ def build(context,s,layout_spec=None):
                 rec['id']=old.get('poster_id',rec['id']) if old else rec['id']
                 rec['atlas_id']=atlas_id
                 rec['object_name']='PST_%s_A%02d_%03d'%(job,atlas_number,j+1)
+            if over_folder:
+                for suffix_ in ('.png','_RM.png','_N.png','_ARM.png'):reedit_release(os.path.join(folder,atlas_name.replace('.png',suffix_)),backup,released)
+            written.append(atlas_name)
             im=save_atlas(os.path.join(folder,atlas_name),canvas,s.pack_textures);images.append(im)
             im['poster_atlas_id']=atlas_id
             mat=atlas_material(im);materials.append(mat)
-            rcanvas=finish_canvas(records,res)
-            if rcanvas is not None:   # Printed photos: roughness (R) / metallic (G) map, paper keeps 0.85 / 0
-                rim=save_atlas(os.path.join(folder,atlas_name.replace('.png','_RM.png')),rcanvas,s.pack_textures)
-                rim.colorspace_settings.name='Non-Color';images.append(rim);atlas_add_finish(mat,rim)
-            if ncanvas is not None:   # Paper crumple normal map (OpenGL)
-                nim=save_atlas(os.path.join(folder,atlas_name.replace('.png','_N.png')),ncanvas,s.pack_textures)
-                nim.colorspace_settings.name='Non-Color';images.append(nim);atlas_add_normal(mat,nim)
+            # Every atlas gets the same three textures, whatever effects were used: base colour, normal (flat when
+            # the paper has no crumple) and ARM (paper 0.85 rough, no metal, unless a printed photo says otherwise).
+            if ncanvas is None:ncanvas=np.empty((res,res,4),np.float32);ncanvas[:]=(.5,.5,1.,1.)
+            written.append(atlas_name.replace('.png','_N.png'))
+            nim=save_atlas(os.path.join(folder,atlas_name.replace('.png','_N.png')),ncanvas,s.pack_textures)   # OpenGL (+Y)
+            nim.colorspace_settings.name='Non-Color';images.append(nim);atlas_add_normal(mat,nim)
+            written.append(atlas_name.replace('.png','_ARM.png'))
+            manifest['surface'].setdefault('sheets',{})[atlas_name.replace('.png','_ARM')]=[round(float(x),4) for x in (s.paper_rough,s.paper_metal,s.ink_rough if s.ink_finish else s.paper_rough,s.ink_metal if s.ink_finish else s.paper_metal)]   # what each sheet's map holds (surface_pending asks it)
+            rcanvas,photos_=finish_canvas(records,res,s.paper_rough,s.paper_metal,(s.ink_rough,s.ink_metal,s.ink_level) if s.ink_finish else None,canvas,icanvas)
+            rim=save_atlas(os.path.join(folder,atlas_name.replace('.png','_ARM.png')),rcanvas,s.pack_textures)
+            rim.colorspace_settings.name='Non-Color';images.append(rim);atlas_add_finish(mat,rim,coat=photos_,surface=(s.paper_rough,s.paper_metal,s.ink_rough if s.ink_finish else s.paper_rough,s.ink_metal if s.ink_finish else s.paper_metal))
             for rec in records:objects.append(make_poster(rec,mat,collection,scale))
             manifest['posters'].extend(records)
         # Arrange source objects in a reviewable upright contact sheet at the cursor.
@@ -6534,12 +6874,21 @@ def build(context,s,layout_spec=None):
             # Move the new origin upward to preserve the contact sheet's geometry.
             halfh=ob['poster_height_mm']*.001/scale/2
             ob.location=origin+Vector(((i%gridcols)*(maxw+.03/scale),0,-(i//gridcols)*(maxh+.03/scale)+halfh))
-        with open(os.path.join(folder,'poster_info.json'),'w',encoding='utf-8') as f:json.dump(manifest,f,ensure_ascii=False,indent=2)
-        collection['poster_manifest']=os.path.join(folder,'poster_info.json')
+        with open(os.path.join(folder,INFO_NAME),'w',encoding='utf-8') as f:json.dump(manifest,f,ensure_ascii=False,indent=2)
+        if over_folder:   # textures the batch had before and no longer has (a sheet less, no crumple normal any more): they are in the backup
+            for a_ in over_atlases:
+                for suffix_ in ('.png','_RM.png','_N.png','_ARM.png'):
+                    n_=a_.replace('.png',suffix_)
+                    if n_ not in written and os.path.isfile(os.path.join(folder,n_)):
+                        reedit_release(os.path.join(folder,n_),backup,released)
+                        try:os.remove(os.path.join(folder,n_))
+                        except OSError:pass
+        collection['poster_manifest']=os.path.join(folder,INFO_NAME)
         collection['poster_atlas_ids']=json.dumps(atlas_ids[:batches])
         collection['poster_atlas_start']=int(previous.get('poster_atlas_start',1)) if previous else s.atlas_next
-        collection['poster_revision']=int(previous.get('poster_revision',0))+1 if previous else 1
+        collection['poster_revision']=revision
         if previous:
+            swapped=True   # from here the batch itself is changed: a failure no longer puts the old files back
             old_mats={m for o in previous.all_objects if o.data for m in o.data.materials if m}
             # Replace data in-place to preserve manual placement pointers and IDs.
             for ob in list(objects):
@@ -6576,7 +6925,12 @@ def build(context,s,layout_spec=None):
         context.view_layer.update()
         if previous:
             s.last_result+=' · updated %d placed posters'%refresh_scatter_areas(collection)
-            pass   # pre-change materials / textures are left as orphans (no users): Blender drops them on save, and Ctrl+Z stays safe
+        else:   # a new batch is offered to Poster Pin by itself when Pin has no posters chosen yet (this was the 'Link to Poster Scatter' button)
+            try:
+                setup_=getattr(context.scene,'poster_scatter_setup',None)
+                if setup_ is not None and setup_.collection is None:setup_.collection=s.library_collection or collection
+            except Exception:pass
+            pass   # pre-change materials / textures are left as orphans named '… · old' (no users): Blender drops them on save
         return manifest,collection
     except Exception:
         if collection and collection!=previous:
@@ -6588,6 +6942,21 @@ def build(context,s,layout_spec=None):
             if mat.users==0:bpy.data.materials.remove(mat)
         for im in images:
             if im.users==0:bpy.data.images.remove(im)
+        if over_folder and not swapped:   # the batch was being overwritten: put its files and datablock names back
+            for block,name_,path_ in reversed(released):
+                try:
+                    block.name=name_
+                    if path_ is not None:block.filepath_raw=path_
+                except ReferenceError:pass
+            if backup and os.path.isdir(backup):
+                for n in written:
+                    if not os.path.isfile(os.path.join(backup,n)) and os.path.isfile(os.path.join(folder,n)):
+                        try:os.remove(os.path.join(folder,n))
+                        except OSError:pass
+                for n in os.listdir(backup):
+                    try:
+                        if n!=REEDIT_REV:shutil.copyfile(os.path.join(backup,n),os.path.join(folder,n))
+                    except OSError:pass
         # Only this newly allocated transaction directory is removed on failure.
         if os.path.dirname(folder)==parent and os.path.basename(folder)=='Poster_'+token:shutil.rmtree(folder)
         raise
@@ -6618,6 +6987,11 @@ def poster_batches(s):
     for root in roots:
         for c in [root]+list(root.children_recursive):
             if c.get('poster_manifest') and c.name not in seen:seen.add(c.name);out.append(c)
+    def key(c):   # a fixed order (by name, numbers as numbers), so the list does not jump when one is opened for editing
+        atlas=next((o.get('poster_atlas') for o in c.all_objects if o.get('poster_atlas')),None)
+        n=os.path.splitext(atlas)[0] if atlas else c.name
+        return [(0,int(t),'') if t.isdigit() else (1,0,t.lower()) for t in re.split(r'(\d+)',n)]
+    out.sort(key=key)
     return out
 
 
@@ -6650,9 +7024,114 @@ def reedit_alive(collection,posters,plan):
     return [posters[i] for i in keep],plan
 
 
+REEDIT_PICKED={}   # batch collection name -> folder picked with [Find Moved Originals] (this session, that batch only)
+
+
+class MissingSources(ValueError):
+    """Re-edit: some original pictures are not where the batch record says, and were not found for sure nearby."""
+    def __init__(self,missing):
+        self.missing=missing
+        ValueError.__init__(self,'Source image missing: '+missing[0] if len(missing)==1 else
+                            'Source image missing: %s (+%d more)'%(missing[0],len(missing)-1))
+
+
+def _scan_names(roots,want,max_dirs,max_depth):
+    """{name: [paths]} for files under the roots whose (normcase) name is in want. Each root has its own budget."""
+    found={};seen=set()
+    for root in roots:
+        stack=[(root,0)];visited=0
+        while stack and visited<max_dirs:
+            d,depth=stack.pop(0)
+            try:key=os.path.normcase(os.path.realpath(d))
+            except OSError:key=os.path.normcase(d)
+            if key in seen:continue
+            seen.add(key);visited+=1
+            try:entries=list(os.scandir(d))
+            except OSError:continue
+            for en in entries:
+                try:
+                    if en.is_dir(follow_symlinks=False):
+                        if depth<max_depth and not en.name.startswith(('.','$')) and not en.is_symlink():stack.append((en.path,depth+1))
+                    elif os.path.normcase(en.name) in want:found.setdefault(os.path.normcase(en.name),[]).append(en.path)
+                except OSError:pass
+    return found
+
+
+def find_moved_sources(missing,sizes=None,picked=None):
+    """{old path: new path} for originals that were moved, or {} when it is not sure.
+    Nearby (picked=None): the folders around the old place (the nearest existing parent and two more levels up,
+    never a drive root or the home folder itself) and the .blend file's folder are searched.
+      - pictures with a recorded size (batches built with 1.90+): a file of the same name AND size;
+      - otherwise only one folder that holds every missing picture (by name) is taken, so a single common
+        name like IMG_0001.jpg elsewhere is never picked up on its own.
+    picked = a folder the user chose: every subfolder is searched and a same-named file there is taken
+    (the size only decides between several).  A file is never given to two pictures; when two pictures
+    of the same name cannot be told apart they stay missing."""
+    sizes=sizes or {};want={}
+    for old in missing:want.setdefault(os.path.normcase(os.path.basename(old)),[]).append(old)
+    if picked:
+        found=_scan_names([picked],want,40000,10)
+    else:
+        home=os.path.normcase(os.path.abspath(os.path.expanduser('~')));roots=[]
+        def add(d):
+            d=os.path.abspath(d) if d else ''
+            if d and os.path.isdir(d) and os.path.normcase(d) not in [os.path.normcase(r) for r in roots]:roots.append(d)
+        for old in missing:
+            d=os.path.dirname(os.path.abspath(old))
+            while d and not os.path.isdir(d) and os.path.dirname(d)!=d:d=os.path.dirname(d)
+            for _ in range(3):
+                if not d or os.path.dirname(d)==d or os.path.normcase(d)==home:break
+                add(d);d=os.path.dirname(d)
+        try:
+            if bpy.data.filepath:add(os.path.dirname(bpy.data.filepath))
+        except Exception:pass
+        found=_scan_names(roots,want,4000,6)
+    def size_ok(old,q):
+        try:return not sizes.get(old) or os.path.getsize(q)==sizes[old]
+        except OSError:return False
+    if not picked and not all(sizes.get(o) for o in missing):
+        # names only: one folder must hold every missing picture, each name once in the batch
+        if any(len(v)>1 for v in want.values()):return {}
+        folders={}
+        for name,paths in found.items():
+            for q in paths:
+                if size_ok(want[name][0],q):folders.setdefault(os.path.normcase(os.path.dirname(q)),{})[name]=q
+        full=[d for d,names in folders.items() if len(names)==len(want)]
+        if not full:return {}
+        olds=[os.path.normcase(os.path.dirname(os.path.abspath(o))) for o in missing]
+        best=max(full,key=lambda d:(max(len(os.path.commonprefix([o,d])) for o in olds),-len(d)))
+        return {old:folders[best][name] for name,olds_ in want.items() for old in olds_}
+    per_dir={}
+    for paths in found.values():
+        for q in paths:k=os.path.normcase(os.path.dirname(q));per_dir[k]=per_dir.get(k,0)+1
+    moved={};claimed=set()
+    for name,olds in want.items():
+        cands=[q for q in found.get(name,[]) if os.path.isfile(q)]
+        if not picked:cands=[q for q in cands if any(size_ok(o,q) for o in olds)]
+        ranked={}
+        for old in olds:
+            o=os.path.normcase(os.path.abspath(old));parent=os.path.normcase(os.path.basename(os.path.dirname(o)))
+            def score(q,old=old,o=o,parent=parent):
+                return (size_ok(old,q),os.path.normcase(os.path.basename(os.path.dirname(q)))==parent,
+                        per_dir.get(os.path.normcase(os.path.dirname(q)),0),len(os.path.commonprefix([o,os.path.normcase(q)])),-len(q))
+            ranked[old]=sorted(((score(q),q) for q in cands if picked or size_ok(old,q)),reverse=True)
+        if len(olds)>1:   # same name twice in the batch: each must have its own, clearly better file
+            tops={}
+            for old in olds:
+                if ranked[old]:tops.setdefault(ranked[old][0][1],[]).append(old)
+            for q,who in tops.items():
+                if len(who)==1 and q not in claimed and (len(ranked[who[0]])==1 or ranked[who[0]][0][0]!=ranked[who[0]][1][0]):
+                    moved[who[0]]=q;claimed.add(q)
+            continue
+        old=olds[0]
+        for sc,q in ranked[old]:
+            if q not in claimed:moved[old]=q;claimed.add(q);break
+    return moved
+
+
 def reedit_prepare(s,collection):
     """Restore the list, layout and effects from a build batch record (poster_info.json)."""
-    path=bpy.path.abspath(collection.get('poster_manifest',''))
+    path=record_path(bpy.path.abspath(collection.get('poster_manifest','')))
     try:
         with open(path,encoding='utf-8') as f:manifest=json.load(f)
     except (OSError,ValueError):raise ValueError('Build record not found: '+path)
@@ -6660,11 +7139,23 @@ def reedit_prepare(s,collection):
     if not plan or len(posters)!=len(plan.get('paths',[])):
         raise ValueError('Only batches made with [Layout Editor · Build] can be re-edited.')
     posters,plan=reedit_alive(collection,posters,plan)
-    wanted=[]
+    wanted=[];moved={}
+    lost=[os.path.abspath(bpy.path.abspath(rec['source'])) for rec in posters]
+    lost=[q for q in dict.fromkeys(lost) if not os.path.isfile(q)]
+    if lost:   # moved since the build: look for them in the folder picked for this batch, then nearby
+        sizes={os.path.abspath(bpy.path.abspath(rec['source'])):rec.get('source_bytes') for rec in posters if rec.get('source_bytes')}
+        picked=REEDIT_PICKED.get(collection.name)
+        if picked and os.path.isdir(picked):moved=find_moved_sources(lost,sizes,picked)
+        rest=[q for q in lost if q not in moved]
+        if rest:moved.update(find_moved_sources(rest,sizes))
+        still=[q for q in lost if q not in moved]
+        if still:raise MissingSources(still)
+    relinked={}   # recorded source (as on the posters) -> new path: the next Build keeps the same posters
     for rec in posters:
-        src=os.path.abspath(bpy.path.abspath(rec['source']))
-        if not os.path.isfile(src):raise ValueError('Source image missing: '+src)
-        wanted.append((src,int(round(rec.get('rotation_degrees',0)/90))%4))
+        old=os.path.abspath(bpy.path.abspath(rec['source']));src=moved.get(old,old)
+        if src!=old:relinked[rec['source']]=src
+        wanted.append((src,int(round(rec.get('rotation_degrees',0)/90))%4,old))
+    collection['poster_source_moved']=json.dumps(relinked,ensure_ascii=False)
     # Groups (Group…) live in the batch's group collections: give each image its group back so the next Build keeps them
     groups={}
     for c in collection.children:
@@ -6673,11 +7164,11 @@ def reedit_prepare(s,collection):
             for ob in c.objects:
                 if ob.get('poster_source'):groups[os.path.normcase(os.path.abspath(bpy.path.abspath(ob['poster_source'])))]=g
     used=set();order=[]
-    for src,turns in wanted:
+    for src,turns,old in wanted:
         idx=next((i for i,f in enumerate(s.files) if i not in used and f.quarter_turns==turns and os.path.abspath(bpy.path.abspath(f.path))==src),None)
         if idx is None:
             item=s.files.add();item.path=src;item.quarter_turns=turns;idx=len(s.files)-1
-        g=groups.get(os.path.normcase(src))
+        g=groups.get(os.path.normcase(src)) or groups.get(os.path.normcase(old))
         if g and s.files[idx].group!=g:s.files[idx].group=g
         used.add(idx);s.files[idx]['_reedit']=len(order);order.append(idx)
     for f in s.files:
@@ -6691,10 +7182,22 @@ def reedit_prepare(s,collection):
     plan=dict(plan);plan['paths']=[file_path(s.files[i]) for i in range(len(order))]
     s.mode='PACK';set_resolution(s,int(plan['resolution']))
     if manifest.get('background') in ('WHITE','BLACK','TRANSPARENT'):s.background=manifest['background']
+    sf=manifest.get('surface')
+    if not isinstance(sf,dict):sf={}   # built before 1.86: plain paper, no ink surface (never the values of the batch edited before)
+    if True:   # the batch comes back with the surface it was built with
+        try:
+            s.paper_rough=float(sf.get('paper_rough',.85));s.paper_metal=float(sf.get('paper_metal',0.))
+            ink=sf.get('ink');s.ink_finish=bool(ink)
+            if ink:s.ink_rough,s.ink_metal,s.ink_level=[float(v) for v in ink[:3]]
+        except (TypeError,ValueError):pass
+    live=next((v for v in (surface_values(ms.material) for o in collection.all_objects for ms in o.material_slots) if v),None)
+    if live:   # changed in Shading since: those are the values in use
+        s.paper_rough,s.paper_metal=live[0],live[1]
+        if s.ink_finish:s.ink_rough,s.ink_metal=live[2],live[3]
     s.job_name=collection.get('poster_job') or manifest.get('job_name') or (collection.name.split(' · ')[1] if collection.name.count(' · ')>=2 else s.job_name)
     s.layout_plan=json.dumps(plan,ensure_ascii=False)
     s.last_collection=collection;s.update_previous=True;s.active=0
-    return len(order)
+    return (len(order),len(relinked)) if relinked else len(order)
 
 
 def sync_open_layouts():
@@ -7242,6 +7745,12 @@ class PA_Settings(bpy.types.PropertyGroup):
     random_size_pct:IntProperty(name=_T('Random Size (±%)'),default=0,min=0,max=60,description=_T('Random Size: each selected image gets its own size within ± this percent of its current size, keeping its ratio'))
     background:EnumProperty(name=_T('Background'),items=_T_items([('WHITE','White','White background'),('BLACK','Black','Black background'),('TRANSPARENT','Transparent','Saves empty PNG areas as transparent.')]),default='WHITE')
     edit_mode:EnumProperty(name=_T('Edit Mode'),items=_T_items(EDIT_MODES),default='SCALE')
+    paper_rough:FloatProperty(name=_T('Paper Roughness'),default=.85,min=0.,max=1.,precision=2,subtype='FACTOR',description=_T('Roughness of plain paper in this batch, written into the ARM texture. Images with their own Surface keep it'))
+    paper_metal:FloatProperty(name=_T('Paper Metallic'),default=0.,min=0.,max=1.,precision=2,subtype='FACTOR',description=_T('Metallic of plain paper in this batch, written into the ARM texture. Real paper is 0'))
+    ink_finish:BoolProperty(name=_T('Ink Has Its Own Surface'),default=False,description=_T('The dark, inked parts of every paper get their own roughness and metallic in the ARM texture. Photo cards are left alone'))
+    ink_rough:FloatProperty(name=_T('Ink Roughness'),default=.35,min=0.,max=1.,precision=2,subtype='FACTOR',description=_T('Low = the ink shines'))
+    ink_metal:FloatProperty(name=_T('Ink Metallic'),default=.6,min=0.,max=1.,precision=2,subtype='FACTOR',description=_T('How metallic the ink is'))
+    ink_level:FloatProperty(name=_T('Ink Darkness'),default=.3,min=.02,max=.95,precision=2,subtype='FACTOR',description=_T('Anything darker than this counts as ink. Raise it to catch grey and coloured ink too'))
     cut_columns:IntProperty(name=_T('Cut Columns'),default=4,min=1,max=32)
     cut_rows:IntProperty(name=_T('Cut Rows'),default=2,min=1,max=32)
     chroma_inset:IntProperty(name=_T('Green Inset'),default=2,min=0,max=60,description=_T('Green trim: cut this many extra pixels inside every edge (removes the green fringe)'))
@@ -7710,9 +8219,25 @@ class PA_OT_photo_custom(bpy.types.Operator):
         self.editor.settings_popup=False;self.editor.area.tag_redraw()
 
 
+SURFACE_PROPS=('paper_rough','paper_metal','ink_finish','ink_rough','ink_metal','ink_level')
+
+
+class PA_OT_ink_surface_reset(bpy.types.Operator):
+    bl_idname='poster_atlas.ink_surface_reset';bl_label=_T('Typical Ink Surface')
+    bl_description=_T('Ink with a slight sheen: roughness 0.35, metallic 0, darkness 0.5 (turns Ink Has Its Own Surface on)')
+    def execute(self,context):
+        e=next((e for e in CUT_EDITORS if e.layout_mode),None)
+        if e is None:return {'CANCELLED'}
+        s=e.settings;s.ink_finish=True;s.ink_rough=.35;s.ink_metal=0.;s.ink_level=.5
+        for w in context.window_manager.windows:
+            for ar in w.screen.areas:ar.tag_redraw()
+        return {'FINISHED'}
+
+
 class PA_OT_layout_options(bpy.types.Operator):
     bl_idname='poster_atlas.layout_options';bl_label=_T('Layout Settings')
-    kind:EnumProperty(items=_T_items([('SIZE','Enter Size Manually',''),('GAP','Spacing Between Images',''),('RES','Texture Size','')]))
+    kind:EnumProperty(items=_T_items([('SIZE','Enter Size Manually',''),('GAP','Spacing Between Images',''),('RES','Texture Size',''),('SURFACE','Surface','')]))
+    fine:BoolProperty(name=_T('Fine Settings (Ink)'),default=False,description=_T('Give the dark, inked parts a roughness and metallic of their own'))
     res:IntProperty(name=_T('Texture Size (px)'),default=3072,min=256,max=8192)
     width:FloatProperty(name=_T('Width (mm)'),default=210,min=.1,max=10000,precision=1)
     height:FloatProperty(name=_T('Height (mm)'),default=297,min=.1,max=10000,precision=1)
@@ -7724,9 +8249,21 @@ class PA_OT_layout_options(bpy.types.Operator):
         s=self.editor.settings
         self.width=s.custom_width;self.height=s.custom_height;self.gap=s.layout_gap;self.res=self.editor.w if self.editor.w not in (2048,4096) else s.custom_resolution
         self.editor.settings_popup=True
+        self.surface_was=[getattr(s,k) for k in SURFACE_PROPS];self.fine=bool(s.ink_finish)
         return context.window_manager.invoke_props_dialog(self,width=300)
 
     def draw(self,context):
+        if self.kind=='SURFACE':   # the batch's own values, changed in place (Cancel puts them back)
+            s=self.editor.settings;col=self.layout.column(align=True)
+            col.prop(s,'paper_rough');col.prop(s,'paper_metal')
+            self.layout.label(text=_T('Matte 0.85 · Satin 0.55 · Silk 0.4 · Glossy 0.25'),icon='INFO')
+            self.layout.prop(self,'fine',icon='TRIA_DOWN' if self.fine else 'TRIA_RIGHT',emboss=False)
+            if self.fine:
+                box=self.layout.box();row=box.row(align=True);row.prop(s,'ink_finish')
+                row.operator('poster_atlas.ink_surface_reset',text=_T('Typical'),icon='LOOP_BACK')
+                col=box.column(align=True);col.active=s.ink_finish
+                col.prop(s,'ink_rough');col.prop(s,'ink_metal');col.prop(s,'ink_level')
+            return
         if self.kind=='RES':
             self.layout.prop(self,'res')
             self.layout.label(text=_T('Square texture · posters keep their size'))
@@ -7752,6 +8289,7 @@ class PA_OT_layout_options(bpy.types.Operator):
         e=self.editor
         try:
             if self.kind=='RES':e.change_resolution(self.res)
+            elif self.kind=='SURFACE':pass   # already set
             elif self.kind=='SIZE':
                 e.set_preset((self.width,self.height))
                 e.settings.custom_width=self.width;e.settings.custom_height=self.height
@@ -7763,6 +8301,8 @@ class PA_OT_layout_options(bpy.types.Operator):
         return {'FINISHED'}
 
     def cancel(self,context):
+        if self.kind=='SURFACE':
+            for k,v in zip(SURFACE_PROPS,getattr(self,'surface_was',())):setattr(self.editor.settings,k,v)
         self.editor.settings_popup=False;self.editor.area.tag_redraw()
 
 
@@ -7772,10 +8312,28 @@ FX_FLOAT_FIELDS=[('tint_s','Strength',0.,1.),('ink_s','Strength',0.,1.),('sat','
     ('fray_corner','Corner Focus',0.,1.),('fray_fiber','White Cross-section',0.,1.)]
 
 
+_FX_PICK={}   # the open Pick Color dialog: editor, target, the color before it opened; drives the live preview
+def _fx_pick_apply():
+    st=_FX_PICK;st['timer']=False
+    e=st.get('editor');col=st.pop('pending',None)
+    if not st.get('live') or e is None or col is None or e not in CUT_EDITORS:return None
+    try:   # same as hovering a color cell: a preview on the selected posters, nothing is applied yet
+        p=getattr(e,'fx_pending',None)
+        if p and p.get('id')!='TAB:COLOR':return None   # another effect is being previewed: the live preview would apply it for good
+        e.fx_draft_get()[st['target']]=col
+        e.fx_touch('TAB:COLOR',FX_TAB_NAMES['COLOR'],(st['target'],));e.area.tag_redraw()
+    except Exception:
+        import traceback;traceback.print_exc()
+    return None
+def _fx_pick_update(self,context):
+    st=_FX_PICK
+    if not st.get('live') or st.get('target') not in ('tint','ink'):return
+    st['pending']=tuple(srgb_from_linear(self.color))
+    if not st.get('timer'):st['timer']=True;bpy.app.timers.register(_fx_pick_apply,first_interval=.04)   # at most ~25 previews a second while dragging
 class PA_OT_fx_pick_color(bpy.types.Operator):
     bl_idname='poster_atlas.fx_pick_color';bl_label=_T('Pick Color Manually')
     target:EnumProperty(items=_T_items([('tint','Paper Color',''),('ink','Ink Color',''),('pool','Sticky Note Random Color','')]))
-    color:FloatVectorProperty(name=_T('Color'),subtype='COLOR',size=3,min=0.,max=1.,default=(1.,.84,.15))
+    color:FloatVectorProperty(name=_T('Color'),subtype='COLOR',size=3,min=0.,max=1.,default=(1.,.84,.15),update=_fx_pick_update)
     def invoke(self,context,event):
         self.editor=next((e for e in CUT_EDITORS if e.layout_mode),None)
         if self.editor is None:return {'CANCELLED'}
@@ -7783,16 +8341,21 @@ class PA_OT_fx_pick_color(bpy.types.Operator):
             pool=postit_pool(self.editor.settings);p=getattr(self.editor,'fx_pending',None) or {}
             cur=pool[max(0,min(p.get('pool_sel',0),len(pool)-1))]
         else:cur=self.editor.fx_draft_get()[self.target]
+        _FX_PICK.clear()
         if cur:self.color=linear_from_srgb(cur)
+        p_=getattr(self.editor,'fx_pending',None)
+        _FX_PICK.update(editor=self.editor,target=self.target,orig=cur,prev=(set(p_.get('keys') or ()) if p_ and p_.get('id')=='TAB:COLOR' else None),live=True)
         self.editor.settings_popup=True
         return context.window_manager.invoke_props_dialog(self,width=340 if self.target=='pool' else 260)
     def draw(self,context):
-        self.layout.label(text=_T({'tint':'Paper color (white areas)','ink':'Ink color (black areas)','pool':'Sticky Note Random Color'}[self.target]));self.layout.prop(self,'color',text=_T(''))
+        self.layout.label(text=_T({'tint':'Paper color (white areas)','ink':'Ink color (black areas)','pool':'Sticky Note Random Color'}[self.target]))
+        self.layout.template_color_picker(self,'color',value_slider=True)   # the wheel is right here: one click, no second popup
+        self.layout.prop(self,'color',text=_T(''))
         if self.target=='pool':
             self.layout.label(text=_T('Press OK to switch to this color.'))
-        else:self.layout.label(text=_T('After choosing, press [Apply to Selection].'))
+        else:self.layout.label(text=_T('The preview follows the color. Press OK to apply it.'))
     def execute(self,context):
-        e=self.editor
+        e=self.editor;_FX_PICK['live']=False;_FX_PICK.pop('pending',None)
         if self.target=='pool':
             e.remember_layout()
             st=e.settings;pool=postit_pool(st);p=getattr(e,'fx_pending',None) or {}
@@ -7804,7 +8367,17 @@ class PA_OT_fx_pick_color(bpy.types.Operator):
         e.fx_touch('TAB:COLOR',FX_TAB_NAMES['COLOR'],(self.target,));e.fx_commit(quiet=True)
         e.settings_popup=False;e.area.tag_redraw();return {'FINISHED'}
     def cancel(self,context):
-        self.editor.settings_popup=False;self.editor.area.tag_redraw()
+        e=self.editor;st=dict(_FX_PICK);_FX_PICK['live']=False;_FX_PICK.pop('pending',None)
+        if st.get('target') in ('tint','ink'):   # take the live preview back
+            try:
+                p=getattr(e,'fx_pending',None)
+                if p and p.get('id')=='TAB:COLOR':
+                    if st.get('prev') is not None:p['keys']=set(st['prev']);p['cache']={}   # the Color Adjust preview from before the dialog stays
+                    else:e.fx_pending=None
+                    e.fx_draft_get()[st['target']]=st.get('orig')
+            except Exception:
+                import traceback;traceback.print_exc()
+        e.settings_popup=False;e.area.tag_redraw()
 
 
 class PA_OT_layout_effects(bpy.types.Operator):
@@ -7894,6 +8467,7 @@ class PA_OT_reedit(bpy.types.Operator):
     bl_idname='poster_atlas.reedit';bl_label=_T('Re-edit')
     bl_description=_T('Reopens an existing poster batch in the layout editor. Adjust color, wear, holes, crumple or size and [Build] to update the same posters, including ones placed on walls.')
     collection_name:StringProperty(options={'HIDDEN','SKIP_SAVE'})
+    from_locate:BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
     @classmethod
     def poll(cls,context):return bool(context.area and context.area.type=='VIEW_3D' and context.mode=='OBJECT')
     def invoke(self,context,event):return self.execute(context)
@@ -7910,12 +8484,60 @@ class PA_OT_reedit(bpy.types.Operator):
         before=(s.update_previous,s.last_collection)
         snap=snapshot_file_list(s)   # list as it was, restored when the editor closes
         try:n=reedit_prepare(s,col)
+        except MissingSources as exc:
+            restore_file_list(s,snap)
+            if self.from_locate:   # the picked folder did not have them either: say which, no endless picker
+                names=', '.join(os.path.basename(q) for q in exc.missing[:3])+(' …' if len(exc.missing)>3 else '')
+                self.report({'ERROR'},_T('Still not found in the chosen folder: %s'%names));return {'CANCELLED'}
+            self.report({'WARNING'},_T('%d original picture(s) not found nearby: choose the folder they are in now'%len(exc.missing)))
+            bpy.ops.poster_atlas.reedit_locate('INVOKE_DEFAULT',collection_name=col.name)
+            return {'CANCELLED'}
         except Exception as exc:self.report({'ERROR'},_T(str(exc)));return {'CANCELLED'}
+        n,relinked=n if isinstance(n,tuple) else (n,0)
         r=bpy.ops.poster_atlas.cut('INVOKE_DEFAULT',layout_mode=True)
         if 'RUNNING_MODAL' not in r:
             s.update_previous,s.last_collection=before;restore_file_list(s,snap);return {'CANCELLED'}
         if CUT_EDITORS:CUT_EDITORS[-1].reedit_restore=before;CUT_EDITORS[-1].reedit_list=snap   # Closing restores the batch state and the list
-        self.report({'INFO'},_T('Reopened %s · %d images. [Build] will update this batch.'%(col.name,n)))
+        if relinked:
+            moved_=json.loads(col.get('poster_source_moved','{}') or '{}');where=os.path.commonpath(list(moved_.values())) if moved_ else ''
+            where=where if os.path.isdir(where) else os.path.dirname(where)
+            msg='Reopened %s · %d images · %d moved original(s) found in %s. [Build] will update this batch.'%(col.name,n,relinked,where)
+        else:msg='Reopened %s · %d images. [Build] will update this batch.'%(col.name,n)
+        self.report({'INFO'},_T(msg))
+        return {'FINISHED'}
+
+
+class PA_OT_reedit_locate(bpy.types.Operator):
+    bl_idname='poster_atlas.reedit_locate';bl_label=_T('Find Moved Originals')
+    bl_description=_T('Choose the folder the original pictures of this batch were moved to (subfolders are searched too), then the batch reopens')
+    bl_options={'INTERNAL'}
+    collection_name:StringProperty(options={'HIDDEN','SKIP_SAVE'})
+    directory:StringProperty(subtype='DIR_PATH')
+    filter_folder:BoolProperty(default=True,options={'HIDDEN','SKIP_SAVE'})
+    def invoke(self,context,event):
+        PA_OT_reedit_locate._from=(context.window,context.area)   # reopen where Re-edit was pressed
+        context.window_manager.fileselect_add(self);return {'RUNNING_MODAL'}
+    def execute(self,context):
+        d=os.path.abspath(bpy.path.abspath(self.directory)) if self.directory else ''
+        if not os.path.isdir(d):self.report({'ERROR'},_T('Choose a folder.'));return {'CANCELLED'}
+        REEDIT_PICKED[self.collection_name]=d
+        name=self.collection_name;win0,area0=getattr(PA_OT_reedit_locate,'_from',(None,None))
+        def reopen():   # after the file browser has closed, in the 3D view Re-edit came from (else the first one)
+            wm=bpy.context.window_manager
+            places=[]
+            for w in wm.windows:
+                for a in w.screen.areas:
+                    if a.type=='VIEW_3D':places.append((w,a))
+            try:places.sort(key=lambda wa:(wa[0]!=win0,wa[1]!=area0))
+            except ReferenceError:pass
+            for w,a in places[:1]:
+                r=next((r for r in a.regions if r.type=='WINDOW'),None)
+                try:
+                    with bpy.context.temp_override(window=w,area=a,region=r):
+                        bpy.ops.poster_atlas.reedit('INVOKE_DEFAULT',collection_name=name,from_locate=True)
+                except Exception as exc:print('Poster Print: Re-edit after Find Moved Originals failed:',exc)
+            return None
+        bpy.app.timers.register(reopen,first_interval=.05)
         return {'FINISHED'}
 
 
@@ -7968,6 +8590,17 @@ def draw_paper(layout,s):
     row=sub.row(align=True);row.prop(s,'bake_size',expand=True);row.prop(s,'bake_variants',text=_T('Variant'))
     sub.operator('poster_atlas.paper_bake',icon='FILE_BLEND')
     sub.prop(s,'sd_dir',text=_T('SD Folder'))
+
+
+class PA_OT_surface_bake(bpy.types.Operator):
+    bl_idname='poster_atlas.surface_bake';bl_label=_T('Write Shading Values into Textures');bl_options={'UNDO'}
+    bl_description=_T('Roughness and metallic changed on the Value nodes of the poster materials are written into their ARM textures, so Unreal shows the same')
+    def execute(self,context):
+        n=0
+        try:
+            for m in surface_materials():n+=bool(surface_bake(m))
+        except Exception as exc:self.report({'ERROR'},_T(str(exc)));return {'CANCELLED'}
+        self.report({'INFO'},_T('%d texture(s) written'%n));return {'FINISHED'}
 
 
 class PA_PT_panel(bpy.types.Panel):
@@ -8043,6 +8676,10 @@ class PA_PT_panel(bpy.types.Panel):
         col=layout.column(align=True)   # Build options (was a separate Texture panel)
         col.prop(s,'remove_after_build')
         col.prop(s,'pack_textures')
+        pend=[m for m in surface_materials() if surface_pending(m)]   # roughness / metallic are set in the [Layout Editor · Build] window (Output); values changed in Shading wait here
+        if pend:
+            box=layout.box();r=box.row();r.alert=True;r.label(text=_T('%d material(s) changed in Shading'%len(pend)),icon='ERROR')
+            box.operator('poster_atlas.surface_bake',icon='RENDER_STILL')
         if not (paper_folder(s) and os.path.isdir(paper_folder(s))):col.prop(s,'paper_dir',text=_T('Paper'))
         batches=poster_batches(s)
         if batches:
@@ -8057,7 +8694,6 @@ class PA_PT_panel(bpy.types.Panel):
                     row.label(text=_T('%s  ·  %d'%(name,len(c.all_objects))),icon='RADIOBUT_ON' if on else 'OUTLINER_COLLECTION')
                     row.operator('poster_atlas.reedit',text=_T('Edit'),icon='GREASEPENCIL').collection_name=c.name
         col=layout.column(align=True)
-        if s.last_collection:col.operator('poster_atlas.to_scatter',icon='FORWARD')
 
 
 class PA_OT_paper_apply(bpy.types.Operator):
@@ -8233,7 +8869,7 @@ class PA_Prefs(bpy.types.AddonPreferences):
             col.label(text='Panels, the editor and messages switch right away. Some button names and tooltips change after restarting Blender.',icon='INFO')
         col.label(text='Print & Pin · by G_ni')
 
-CLASSES=(PA_Prefs,PA_File,PA_Color,PA_UL_palette,PA_Settings,PA_UL_files,PA_OT_add,PA_OT_drop_images,PA_FH_images,PA_OT_list_key_remove,PA_OT_caption,PA_OT_text_font,PA_OT_pick_all_key,PA_OT_pick_clear,PA_OT_list,PA_UL_cut_files,PA_OT_cut_list,PA_OT_rotate,PA_OT_photo_custom,PA_OT_layout_options,PA_OT_fx_pick_color,PA_OT_layout_effects,PA_OT_reedit,PA_OT_stop_edit,PA_OT_build,PA_OT_cut,PA_OT_batch_rename,PA_OT_group_rename,PA_OT_set_group,PA_OT_pick_all,PA_OT_select_all,PA_OT_drag_select,PA_OT_paper_apply,PA_OT_palette,PA_OT_palette_preset,PA_OT_ink_preset,PA_OT_tint_selected,PA_OT_paper_bake,PA_OT_to_scatter,PA_PT_panel)
+CLASSES=(PA_Prefs,PA_File,PA_Color,PA_UL_palette,PA_Settings,PA_UL_files,PA_OT_add,PA_OT_drop_images,PA_FH_images,PA_OT_list_key_remove,PA_OT_caption,PA_OT_text_font,PA_OT_pick_all_key,PA_OT_pick_clear,PA_OT_list,PA_UL_cut_files,PA_OT_cut_list,PA_OT_rotate,PA_OT_photo_custom,PA_OT_ink_surface_reset,PA_OT_layout_options,PA_OT_fx_pick_color,PA_OT_layout_effects,PA_OT_reedit,PA_OT_reedit_locate,PA_OT_stop_edit,PA_OT_build,PA_OT_cut,PA_OT_batch_rename,PA_OT_group_rename,PA_OT_set_group,PA_OT_pick_all,PA_OT_select_all,PA_OT_drag_select,PA_OT_paper_apply,PA_OT_palette,PA_OT_palette_preset,PA_OT_ink_preset,PA_OT_tint_selected,PA_OT_paper_bake,PA_OT_to_scatter,PA_OT_surface_bake,PA_PT_panel)
 # Trimmed swatch sets (UI 1.79): fewer, clearly different choices; 'Custom' still picks any color.
 FX_PAPER_SWATCHES=[None,(1.,.93,.43),(1.,.71,.81),(.67,.85,1.),(.73,.94,.75),(1.,.8,.6)]
 FX_PAPER_GRAYS=[(1.,.98,.92),(.92,.9,.84),(.78,.65,.48),(.9,.9,.9),(.65,.65,.65),(.35,.35,.35)]
@@ -8251,6 +8887,9 @@ def register():
     quiet_builtin_drops()   # dropping images on the Poster Print tab goes straight into the list (no "which handler" menu)
     for h in (bpy.app.handlers.load_post,bpy.app.handlers.render_init,bpy.app.handlers.depsgraph_update_post):   # HDRI guard was removed; drop handlers left by older versions
         for f in [f for f in h if getattr(f,'__name__','').startswith('_hdri_guard')]:h.remove(f)
+    for h in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
+        for f in [f for f in h if getattr(f,'__name__','')=='reedit_follow_undo']:h.remove(f)
+        h.append(reedit_follow_undo)
     kc=bpy.context.window_manager.keyconfigs.addon
     if kc:   # Del / X / Backspace over the sidebar remove the current list item (the operator only runs there)
         km=kc.keymaps.new(name='3D View Generic',space_type='VIEW_3D')
@@ -8261,6 +8900,8 @@ def register():
         ADDON_KEYMAPS.append((km,km.keymap_items.new('poster_atlas.pick_all_key','A','PRESS',ctrl=True)))
         kmi=km.keymap_items.new('poster_atlas.pick_all_key','A','PRESS',alt=True);kmi.properties.deselect=True;ADDON_KEYMAPS.append((km,kmi))
 def unregister():
+    for h in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
+        for f in [f for f in h if getattr(f,'__name__','')=='reedit_follow_undo']:h.remove(f)
     restore_builtin_drops()
     for km,kmi in ADDON_KEYMAPS:
         try:km.keymap_items.remove(kmi)

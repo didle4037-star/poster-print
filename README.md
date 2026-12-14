@@ -18,13 +18,15 @@ Poster Print is part of **Print & Pin**. It can be used on its own or together w
 - Arrange images in an atlas and build poster planes with matching UVs and materials.
 - Add photo borders, instant-photo formats, captions, and photo-strip layouts.
 - Apply paper textures, color treatments, wear, holes, tears, and crumple effects.
-- Re-edit previously built poster batches.
+- Re-edit previously built poster batches, and point a batch to the folder its original pictures were moved to.
+- Give ink its own surface with a typical semi-gloss preset.
+- Write roughness and metallic values changed on poster materials into their ARM textures, so Unreal shows the same result.
 - Pass the resulting source collection to Poster Pin when both add-ons are enabled.
 
 ## Version and compatibility
 
 - Author: **G_ni**
-- Version in the add-on metadata: **1.81.0**
+- Version in the add-on metadata: **1.90.0**
 - Minimum Blender version declared by the package: **5.2.0**
 - UI languages: **English / 한국어**
 
@@ -32,7 +34,7 @@ The declared Blender version is taken from the source metadata; it is not a comp
 
 ## Installation
 
-1. Open this repository's **Releases** and download **`Poster_Print_v1.81.zip`**.
+1. Open this repository's **Releases** and download **`Poster_Print_v1.90.zip`**.
 2. In Blender, open **Edit → Preferences → Add-ons** and choose **Install from Disk** from the menu.
 3. Select the downloaded file and enable **Print & Pin · Poster Print**.
 4. In the 3D Viewport, press **N** to open the sidebar and choose **Poster Print**.
